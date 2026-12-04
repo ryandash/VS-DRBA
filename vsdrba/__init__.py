@@ -123,8 +123,9 @@ def drba_rife(
     :param fps_num:                 Numerator of target frame rate.
     :param fps_den:                 Denominator of target frame rate.
                                     Override `factor_num` and `factor_den` if specified.
-    :param scale:                   Control the process resolution for optical flow model. Try scale=0.5 for 4K video.
-                                    Must be 0.25, 0.5, 1.0, 2.0, or 4.0.
+    :param scale:                   Control the process resolution for the RIFE interpolation network. Try scale=0.5
+                                    for 4K video. Must be 0.25, 0.5, 1.0, 2.0, or 4.0. DRBA motion estimation uses
+                                    a fixed scale of 1.0.
     :param ensemble:                Smooth predictions in areas where the estimation is uncertain.
     :param sc:                      Avoid interpolating frames over scene changes.
     :param sc_threshold:            Threshold for scene change detection. Must be between 0.0 and 1.0.
@@ -430,6 +431,7 @@ def drba_rife(
             modulo = 64
 
     model_name = f"flownet_v{model}.pkl"
+    drba_scale = 1.0
 
     if fps_num is not None and fps_den is not None:
         factor = Fraction(fps_num, fps_den) / clip.fps
@@ -493,7 +495,7 @@ def drba_rife(
                     f"DRBA_{model_name}"
                     + f"_{dimensions}"
                     + f"_{'fp16' if fp16 else 'fp32'}"
-                    + f"_scale-{scale}"
+                    + f"_scale-{drba_scale}"
                     + f"_ensemble-{ensemble}"
                     + f"_{torch.cuda.get_device_name(device)}"
                     + f"_trt-{tensorrt.__version__}"
@@ -506,7 +508,11 @@ def drba_rife(
 
         encode_engine_path = flownet_engine_path + ".encode"
 
-        if not os.path.isfile(flownet_engine_path) or (Head is not None and not os.path.isfile(encode_engine_path)):
+        if (
+            not os.path.isfile(flownet_engine_path)
+            or not os.path.isfile(block0_engine_path)
+            or (Head is not None and not os.path.isfile(encode_engine_path))
+        ):
             from torch_tensorrt.dynamo.conversion.impl.grid import GridSamplerInterpolationMode
 
             GridSamplerInterpolationMode.update(
@@ -520,7 +526,7 @@ def drba_rife(
             if sys.stdout is None:
                 sys.stdout = open(os.devnull, "w")
 
-            flownet, encode, block0 = init_module(model_name, IFNet, scale, ensemble, device, dtype, Head)
+            flownet, encode, block0 = init_module(model_name, IFNet, scale, drba_scale, ensemble, device, dtype, Head)
 
             if trt_static_shape:
                 if encode is not None:
@@ -651,7 +657,7 @@ def drba_rife(
         if Head is not None:
             encode = torch.jit.load(encode_engine_path).eval()
     else:
-        flownet, encode, block0 = init_module(model_name, IFNet, scale, ensemble, device, dtype, Head)
+        flownet, encode, block0 = init_module(model_name, IFNet, scale, drba_scale, ensemble, device, dtype, Head)
 
     inf_stream = torch.cuda.Stream(device)
     inf_f2t_stream = torch.cuda.Stream(device)
@@ -865,6 +871,7 @@ def init_module(
         model_name: str,
         IFNet: nn.Module,
         scale: float,
+        drba_scale: float,
         ensemble: bool,
         device: torch.device,
         dtype: torch.dtype,
@@ -876,7 +883,7 @@ def init_module(
 
     with torch.device("meta"):
         flownet = IFNet(scale, ensemble)
-        block0 = IFNet(scale, ensemble, b0only=True)
+        block0 = IFNet(drba_scale, ensemble, b0only=True)
     flownet.load_state_dict(state_dict, strict=False, assign=True)
     flownet.eval().to(device, dtype)
     block0.load_state_dict(state_dict_block0, strict=True, assign=True)
