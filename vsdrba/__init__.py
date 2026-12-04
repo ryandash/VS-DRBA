@@ -508,7 +508,11 @@ def drba_rife(
 
         encode_engine_path = flownet_engine_path + ".encode"
 
-        if not os.path.isfile(flownet_engine_path) or (Head is not None and not os.path.isfile(encode_engine_path)):
+        if (
+            not os.path.isfile(flownet_engine_path)
+            or not os.path.isfile(block0_engine_path)
+            or (Head is not None and not os.path.isfile(encode_engine_path))
+        ):
             from torch_tensorrt.dynamo.conversion.impl.grid import GridSamplerInterpolationMode
 
             GridSamplerInterpolationMode.update(
